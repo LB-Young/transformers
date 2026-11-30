@@ -403,6 +403,9 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
     base_model_pp_plan: ClassVar[dict[str, Sequence[list[str]]] | None] = None
     base_model_ep_plan: ClassVar[dict[str, Sequence[list[str]]] | None] = None
     _auto_class: ClassVar[str | None] = None
+    # EXPERIMENTAL: files of checkpoints that ship a decision head next to their weights, read with them
+    extra_files: ClassVar[tuple[str, ...]] = ()  # safetensors weights
+    extra_config_files: ClassVar[tuple[str, ...]] = ()  # json configs
 
     # Attributes set internally when saving and used to infer model
     # class for `Auto` mapping
@@ -493,10 +496,16 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         # HeterogeneousConfigMixin: `per_layer_config` should be applied last, as heterogeneity needs to have all of the other kwargs set
         per_layer_config = kwargs.pop("per_layer_config", None)
 
+        # Avoid deserializing problematic fields from hub configs - they should use the public field
+        ignored_keys = {
+            "_attn_implementation",
+            "_attn_implementation_internal",
+            "_experts_implementation",
+            "_experts_implementation_internal",
+        }
         # Additional attributes without default values
         for key, value in kwargs.items():
-            # Check this to avoid deserializing problematic fields from hub configs - they should use the public field
-            if key not in ("_attn_implementation_internal", "_experts_implementation_internal"):
+            if key not in ignored_keys:
                 try:
                     setattr(self, key, value)
                 except AttributeError as err:
@@ -1692,20 +1701,16 @@ def recursive_diff_dict(dict_a, dict_b, config_obj=None):
 def get_head_shapes(config) -> tuple[int | list[int], int | list[int]]:
     """Returns a tuple `(num_kv_heads, head_dim)`, each of them either a single int for all layers, or a list of int
     with the value for each layer."""
-    # Layers sharing kv states have no kv cache of their own, so they are excluded.
-    num_cache_layers = config.num_hidden_layers - getattr(config, "num_kv_shared_layers", 0)
-    layer_configs = config.per_layer_config[:num_cache_layers]
-
     head_dim = [
         getattr(layer_config, "head_dim", None) or layer_config.hidden_size // layer_config.num_attention_heads
-        for layer_config in layer_configs
+        for layer_config in config.per_layer_config
     ]
     if len(set(head_dim)) == 1:
         head_dim = head_dim[0]
 
     num_kv_heads = [
         getattr(layer_config, "num_key_value_heads", None) or layer_config.num_attention_heads
-        for layer_config in layer_configs
+        for layer_config in config.per_layer_config
     ]
     if len(set(num_kv_heads)) == 1:
         num_kv_heads = num_kv_heads[0]
